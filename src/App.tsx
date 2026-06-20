@@ -21,6 +21,7 @@ import TermsModal from './components/TermsModal';
 import SupportModal from './components/SupportModal';
 import { 
   isSupabaseConfigured, 
+  supabaseConfigStatus,
   insertCustomerToSupabase, 
   updateCustomerStatusInSupabase, 
   fetchCustomersFromSupabase,
@@ -34,6 +35,8 @@ export default function App() {
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
   const [isTermsOpen, setIsTermsOpen] = useState(false);
   const [isSupportOpen, setIsSupportOpen] = useState(false);
+  const [supabaseOnline, setSupabaseOnline] = useState<boolean | null>(null);
+  const [supabaseError, setSupabaseError] = useState('');
   
   // Security log pin code check for Admin Portal
   const [adminPin, setAdminPin] = useState('');
@@ -45,23 +48,31 @@ export default function App() {
     async function loadData() {
       if (isSupabaseConfigured) {
         const remoteData = await fetchCustomersFromSupabase();
-        if (remoteData && remoteData.length > 0) {
+        if (remoteData !== null) {
+          setSupabaseOnline(true);
           setCustomers(remoteData);
           localStorage.setItem('zarq_customers_db', JSON.stringify(remoteData));
           return;
         }
+        setSupabaseOnline(false);
+        setSupabaseError('Unable to fetch Supabase customer records. Showing cached data instead.');
       }
       
       const cached = localStorage.getItem('zarq_customers_db');
       if (cached) {
         try {
           setCustomers(JSON.parse(cached));
+          return;
         } catch (e) {
-          setCustomers(INITIAL_MOCK_CUSTOMERS);
+          console.warn('Failed to parse cached customer data, loading fallback behavior.', e);
         }
-      } else {
+      }
+
+      if (!isSupabaseConfigured) {
         setCustomers(INITIAL_MOCK_CUSTOMERS);
         localStorage.setItem('zarq_customers_db', JSON.stringify(INITIAL_MOCK_CUSTOMERS));
+      } else {
+        setCustomers([]);
       }
     }
     loadData();
@@ -74,10 +85,11 @@ export default function App() {
 
   // Form submission handler
   const handleKycSubmit = async (formData: Omit<CustomerKYC, 'id' | 'status' | 'registrationDate'>) => {
-    // Generate secure customer serial
     const yearSub = new Date().getFullYear();
-    const sequenceNumber = String(customers.length + 1).padStart(4, '0');
-    const newId = `ZARQ-${yearSub}-${sequenceNumber}`;
+    const uuidSegment = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().split('-')[0].toUpperCase()
+      : Math.random().toString(36).slice(2, 10).toUpperCase();
+    const newId = `ZARQ-${yearSub}-${uuidSegment}`;
 
     const newCustomer: CustomerKYC = {
       ...formData,
@@ -86,14 +98,22 @@ export default function App() {
       registrationDate: new Date().toISOString()
     };
 
+    let remoteSuccess = true;
+    if (isSupabaseConfigured) {
+      remoteSuccess = await insertCustomerToSupabase(newCustomer);
+      if (!remoteSuccess) {
+        setSupabaseOnline(false);
+        setSupabaseError('Failed to save new registration to Supabase. Data is cached locally until connection is restored.');
+      }
+    }
+
     const updatedList = [newCustomer, ...customers];
     saveCustomersToDb(updatedList);
-    
-    if (isSupabaseConfigured) {
-      await insertCustomerToSupabase(newCustomer);
-    }
-    
     setSubmittedCustomer(newCustomer);
+
+    if (isSupabaseConfigured && !remoteSuccess) {
+      console.warn('Supabase insert failed; record stored only locally until connection is restored.');
+    }
   };
 
   // Admin approval operations
@@ -106,7 +126,11 @@ export default function App() {
     });
     saveCustomersToDb(updated);
     if (isSupabaseConfigured) {
-      await updateCustomerStatusInSupabase(id, 'approved');
+      const success = await updateCustomerStatusInSupabase(id, 'approved');
+      if (!success) {
+        setSupabaseOnline(false);
+        setSupabaseError('Failed to update customer status in Supabase. Local cache will be used until the connection is restored.');
+      }
     }
   };
 
@@ -119,7 +143,11 @@ export default function App() {
     });
     saveCustomersToDb(updated);
     if (isSupabaseConfigured) {
-      await updateCustomerStatusInSupabase(id, 'rejected');
+      const success = await updateCustomerStatusInSupabase(id, 'rejected');
+      if (!success) {
+        setSupabaseOnline(false);
+        setSupabaseError('Failed to update customer status in Supabase. Local cache will be used until the connection is restored.');
+      }
     }
   };
 
@@ -127,7 +155,11 @@ export default function App() {
     const updated = customers.filter(c => c.id !== id);
     saveCustomersToDb(updated);
     if (isSupabaseConfigured) {
-      await deleteCustomerFromSupabase(id);
+      const success = await deleteCustomerFromSupabase(id);
+      if (!success) {
+        setSupabaseOnline(false);
+        setSupabaseError('Failed to delete customer from Supabase. Local cache will be used until the connection is restored.');
+      }
     }
   };
 
@@ -164,15 +196,27 @@ export default function App() {
 
           {/* Connection status badge */}
           <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-100 text-[10px] font-medium text-slate-500">
-            {isSupabaseConfigured ? (
-              <>
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                <span className="text-slate-600">Database Connected</span>
-              </>
+            {supabaseConfigStatus.configured ? (
+              supabaseOnline === null ? (
+                <>
+                  <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse" />
+                  <span className="text-slate-600">Checking Supabase connection...</span>
+                </>
+              ) : supabaseOnline === false ? (
+                <>
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                  <span className="text-slate-600">Supabase connection issue</span>
+                </>
+              ) : (
+                <>
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  <span className="text-slate-600">Database Connected</span>
+                </>
+              )
             ) : (
               <>
-                <span className="w-1.5 h-1.5 rounded-full bg-slate-300" />
-                <span>Offline standby storage</span>
+                <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                <span>{supabaseConfigStatus.message}</span>
               </>
             )}
           </div>

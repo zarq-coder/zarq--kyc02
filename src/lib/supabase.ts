@@ -7,10 +7,34 @@ import { createClient } from '@supabase/supabase-js';
 import { CustomerKYC } from '../types';
 
 const env = (import.meta as any).env || {};
-const supabaseUrl = env.VITE_SUPABASE_URL || '';
-const supabaseAnonKey = env.VITE_SUPABASE_ANON_KEY || '';
+const normalizeEnv = (value: string) => value.trim().replace(/^['"]|['"]$/g, '');
+const supabaseUrl = normalizeEnv(env.VITE_SUPABASE_URL || '');
+const supabaseAnonKey = normalizeEnv(env.VITE_SUPABASE_ANON_KEY || '');
 
-export const isSupabaseConfigured = !!(supabaseUrl && supabaseAnonKey && supabaseUrl.includes('supabase.co'));
+const isPlaceholderUrl =
+  !supabaseUrl ||
+  /your(?:-|_)?supabase(?:-|_)?project/i.test(supabaseUrl) ||
+  (/supabase\.co/i.test(supabaseUrl) && supabaseUrl.includes('your-'));
+const isPlaceholderKey =
+  !supabaseAnonKey ||
+  /your(?:-|_)?supabase/i.test(supabaseAnonKey) ||
+  (/anon[-_ ]?key/i.test(supabaseAnonKey) && supabaseAnonKey.toLowerCase().includes('your'));
+
+export const isSupabaseConfigured = !!(
+  supabaseUrl &&
+  supabaseAnonKey &&
+  !isPlaceholderUrl &&
+  !isPlaceholderKey
+);
+
+export const supabaseConfigStatus = isSupabaseConfigured
+  ? { configured: true, message: 'Supabase configured' }
+  : {
+      configured: false,
+      message: supabaseUrl || supabaseAnonKey
+        ? 'Supabase config invalid or placeholder values detected. Replace .env values with your real Supabase project URL and anon key.'
+        : 'Supabase not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env.'
+    };
 
 // Lazily initialized Supabase client
 export const supabase = isSupabaseConfigured 
@@ -130,27 +154,24 @@ export async function fetchCustomersFromSupabase(): Promise<CustomerKYC[] | null
       return null;
     }
 
-    if (data) {
-      // Map database format to local CustomerKYC model format
-      return data.map((item: any) => ({
-        id: item.id,
-        fullName: item.full_name,
-        phoneNumber: item.phone_number,
-        nationalId: item.national_id,
-        nationality: item.nationality,
-        estateArea: item.estate_area,
-        subscriptionPlan: item.subscription_plan as any,
-        natureOfWork: item.nature_of_work,
-        companyName: item.company_name,
-        descriptionOfActivities: item.description_of_activities,
-        emergencyContact: item.emergency_contact,
-        termsAccepted: item.terms_accepted,
-        status: item.status,
-        registrationDate: item.registration_date,
-        documentName: item.document_name
-      }));
-    }
-    return null;
+    const rows = data || [];
+    return rows.map((item: any) => ({
+      id: item.id,
+      fullName: item.full_name,
+      phoneNumber: item.phone_number,
+      nationalId: item.national_id,
+      nationality: item.nationality,
+      estateArea: item.estate_area,
+      subscriptionPlan: item.subscription_plan as any,
+      natureOfWork: item.nature_of_work,
+      companyName: item.company_name,
+      descriptionOfActivities: item.description_of_activities,
+      emergencyContact: item.emergency_contact,
+      termsAccepted: item.terms_accepted,
+      status: item.status,
+      registrationDate: item.registration_date,
+      documentName: item.document_name
+    }));
   } catch (err) {
     console.error('Supabase fetch failed:', err);
     return null;
